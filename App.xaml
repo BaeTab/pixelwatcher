@@ -5,6 +5,7 @@
              StartupUri="MainWindow.xaml">
     <Application.Resources>
         <helpers:NullToVisibilityConverter x:Key="NullToVisible" />
+        <helpers:ZeroToVisibilityConverter x:Key="ZeroToVisible" />
 
         <!-- 공통 스타일 -->
         <SolidColorBrush x:Key="Bg" Color="#1E1E24" />

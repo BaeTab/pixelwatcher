@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- windows10.0.19041.0: 내장 OCR(Windows.Media.Ocr) 등 WinRT API 사용 -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
@@ -14,7 +16,7 @@
     <!-- WPF가 주도하는 앱: 프로세스 DPI 인식은 app.manifest(PerMonitorV2)로 지정한다.
          WinForms의 SetHighDpiMode 권고 경고는 의도적으로 억제. -->
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <AssemblyTitle>PixelWatch - 화면 변화 감시기</AssemblyTitle>
     <Company>H.Soft</Company>
     <Authors>Hyun-woo Bae</Authors>

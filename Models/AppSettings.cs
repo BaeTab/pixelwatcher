@@ -21,6 +21,15 @@ public sealed class AppSettings
     /// 값이 클수록 커서 통과 같은 순간적 변화를 무시한다.
     /// </summary>
     public int ConfirmFrames { get; set; } = 2;
+
+    /// <summary>변화 시 Windows 토스트(트레이 알림) 표시 여부.</summary>
+    public bool ToastEnabled { get; set; } = true;
+
+    /// <summary>텔레그램 원격 명령 수신(예: /shot 전체화면) 사용 여부.</summary>
+    public bool CommandReceiving { get; set; } = false;
+
+    /// <summary>다중 감시 영역 목록.</summary>
+    public List<WatchRegionData> Regions { get; set; } = new();
     public bool SendScreenshot { get; set; } = true;
     public bool KeepAwake { get; set; } = true;
 

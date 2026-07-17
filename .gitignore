@@ -18,6 +18,9 @@ x86/
 *.dll
 *.exe
 
+# WPF 임시 프로젝트
+*_wpftmp.csproj
+
 # Local settings / secrets (봇 토큰·Chat ID 등은 %AppData%에만 저장)
 settings.json
 *.local.json

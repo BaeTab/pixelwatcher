@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using PixelWatch.Models;
+using PixelWatch.Native;
 
 namespace PixelWatch.Services;
 
@@ -22,6 +23,32 @@ public sealed class ScreenCaptureService
             {
                 g.CopyFromScreen(region.X, region.Y, 0, 0,
                     new Size(region.Width, region.Height), CopyPixelOperation.SourceCopy);
+            }
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 모든 모니터를 합친 가상 화면 전체를 캡처한다(원격 /shot 명령용). 실패 시 null.
+    /// </summary>
+    public Bitmap? CaptureVirtualScreen()
+    {
+        try
+        {
+            int x = NativeMethods.GetSystemMetrics(NativeMethods.SM_XVIRTUALSCREEN);
+            int y = NativeMethods.GetSystemMetrics(NativeMethods.SM_YVIRTUALSCREEN);
+            int w = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXVIRTUALSCREEN);
+            int h = NativeMethods.GetSystemMetrics(NativeMethods.SM_CYVIRTUALSCREEN);
+            if (w <= 0 || h <= 0) return null;
+
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
             }
             return bmp;
         }

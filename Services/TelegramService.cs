@@ -114,6 +114,58 @@ public sealed class TelegramService
         }
     }
 
+    public readonly record struct TgUpdate(long UpdateId, string ChatId, string Text);
+
+    /// <summary>
+    /// 롱폴링으로 봇에게 온 명령을 수신한다. offset은 마지막으로 처리한 update_id+1.
+    /// timeoutSec 동안 새 메시지가 없으면 빈 목록을 반환한다.
+    /// </summary>
+    public async Task<(bool ok, List<TgUpdate> updates, string message)> GetUpdatesAsync(
+        string token, long offset, int timeoutSec, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return (false, new(), "봇 토큰이 비어 있습니다.");
+
+        try
+        {
+            var url = $"{Base(token)}/getUpdates?timeout={timeoutSec}&offset={offset}&allowed_updates=[\"message\"]";
+            using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+
+            if (!root.TryGetProperty("ok", out var okEl) || !okEl.GetBoolean())
+                return (false, new(), DescribeError(body));
+
+            var list = new List<TgUpdate>();
+            if (root.TryGetProperty("result", out var result))
+            {
+                foreach (var upd in result.EnumerateArray())
+                {
+                    long updId = upd.TryGetProperty("update_id", out var idEl) ? idEl.GetInt64() : 0;
+                    string chatId = "";
+                    string text = "";
+                    if (upd.TryGetProperty("message", out var msg))
+                    {
+                        if (msg.TryGetProperty("chat", out var chat) && chat.TryGetProperty("id", out var cid))
+                            chatId = cid.GetRawText();
+                        if (msg.TryGetProperty("text", out var t))
+                            text = t.GetString() ?? "";
+                    }
+                    list.Add(new TgUpdate(updId, chatId, text));
+                }
+            }
+            return (true, list, "ok");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, new(), ex.Message);
+        }
+    }
+
     private static (bool, string) ParseOk(bool httpSuccess, string body)
     {
         try

@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Drawing;
-using System.Windows;
-using System.Windows.Media.Imaging;
+using System.Reflection;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PixelWatch.Helpers;
@@ -17,91 +16,124 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly ChangeDetector _detector = new();
     private readonly TelegramService _telegram = new();
     private readonly KeepAwakeService _keepAwakeService = new();
+    private readonly UpdateService _updateService = new();
+    private readonly OcrService _ocr = new();
     private readonly AppSettings _settings;
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
-    private CaptureRegion _region;
+
+    private CancellationTokenSource? _cmdCts;
+    private Task? _cmdTask;
+    private long _cmdOffset;
+    private string _lastSeenChatId = "";
+
+    private bool _ready;
+
+    /// <summary>변화/업데이트 시 Windows 토스트를 띄워달라고 View에 요청.</summary>
+    public event Action<string, string>? ToastRequested;
+
+    /// <summary>업데이트 발견 시 View에 확인 대화상자를 요청.</summary>
+    public event Action<UpdateService.UpdateInfo>? UpdateAvailable;
 
     public MainViewModel()
     {
         _settings = AppSettings.Load();
 
-        // 봇 토큰/Chat ID는 소스에 하드코딩하지 않는다.
-        // 로컬 설정(%AppData%\PixelWatch\settings.json)에서만 불러온다.
+        // 봇 토큰/Chat ID는 소스에 하드코딩하지 않고 로컬 설정에서만 불러온다.
         BotToken = _settings.BotToken;
         ChatId = _settings.ChatId;
-        IntervalMs = _settings.IntervalMs;
-        SensitivityPercent = _settings.SensitivityPercent;
-        PixelThreshold = _settings.PixelThreshold;
-        CooldownSeconds = _settings.CooldownSeconds;
-        ConfirmFrames = _settings.ConfirmFrames;
-        SendScreenshot = _settings.SendScreenshot;
         KeepAwake = _settings.KeepAwake;
+        ToastEnabled = _settings.ToastEnabled;
+        CommandReceiving = _settings.CommandReceiving;
 
-        _region = _settings.ToRegion();
-        RegionDisplay = _region.ToString();
+        // 저장된 영역 로드 + 구버전 단일 영역 마이그레이션
+        foreach (var d in _settings.Regions)
+            Regions.Add(WatchRegion.FromData(d));
+        if (Regions.Count == 0 && _settings.RegionWidth > 0)
+            Regions.Add(WatchRegion.From("영역 1", _settings.ToRegion(), _settings));
 
-        Log("PixelWatch 준비 완료. 감시 영역을 지정하세요.");
+        Log("PixelWatch 준비 완료. '＋ 영역 추가'로 감시할 영역을 지정하세요.");
     }
 
-    // ---------------- 바인딩 속성 ----------------
+    /// <summary>창 로드 후 호출: 명령 수신/자동 업데이트 확인 시작.</summary>
+    public void OnLoaded()
+    {
+        _ready = true;
+        if (CommandReceiving) StartCommandLoop();
+        _ = AutoCheckUpdateAsync();
+    }
+
+    // ---------------- 전역 바인딩 속성 ----------------
     [ObservableProperty] private string _botToken = "";
     [ObservableProperty] private string _chatId = "";
-    [ObservableProperty] private int _intervalMs;
-    [ObservableProperty] private double _sensitivityPercent;
-    [ObservableProperty] private int _pixelThreshold;
-    [ObservableProperty] private int _cooldownSeconds;
-    [ObservableProperty] private int _confirmFrames;
-    [ObservableProperty] private bool _sendScreenshot;
     [ObservableProperty] private bool _keepAwake;
-
-    [ObservableProperty] private string _regionDisplay = "(미지정)";
+    [ObservableProperty] private bool _toastEnabled;
+    [ObservableProperty] private bool _commandReceiving;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StatusText))]
     private bool _isMonitoring;
 
-    [ObservableProperty] private BitmapSource? _previewImage;
-    [ObservableProperty] private string _lastChangeText = "-";
-
     public string StatusText => IsMonitoring ? "● 감시 중" : "■ 정지됨";
 
+    public string CurrentVersion =>
+        (Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0)).ToString(3);
+
+    public ObservableCollection<WatchRegion> Regions { get; } = new();
     public ObservableCollection<string> Logs { get; } = new();
 
-    // ---------------- 명령 ----------------
+    // ---------------- 영역 명령 ----------------
     [RelayCommand]
-    private void SelectRegion()
+    private void AddRegion()
     {
         try
         {
             using var form = new RegionSelectorForm();
             if (form.ShowDialog() == System.Windows.Forms.DialogResult.OK && form.SelectedRegion.IsValid)
             {
-                _region = form.SelectedRegion;
-                RegionDisplay = _region.ToString();
-                Log($"영역 지정됨 → {_region}");
-                UpdatePreview();
+                var wr = WatchRegion.From($"영역 {Regions.Count + 1}", form.SelectedRegion, _settings);
+                Regions.Add(wr);
+                Log($"영역 추가됨 → {wr.Name} ({wr.CoordText})");
+
+                var bmp = _capture.Capture(wr.ToRegion());
+                if (bmp is not null)
+                    using (bmp) wr.Preview = ImageHelper.ToBitmapSource(bmp);
             }
         }
         catch (Exception ex)
         {
-            Log($"영역 선택 오류: {ex.Message}");
+            Log($"영역 추가 오류: {ex.Message}");
         }
     }
 
     [RelayCommand]
-    private async Task ToggleMonitor()
+    private void RemoveRegion(WatchRegion? region)
     {
-        if (IsMonitoring)
-            await StopAsync();
-        else
-            Start();
+        if (region is null) return;
+        Regions.Remove(region);
+        Log($"영역 삭제됨 → {region.Name}");
     }
 
+    // ---------------- 텔레그램 명령 ----------------
     [RelayCommand]
     private async Task DetectChatId()
     {
+        // 명령 수신 중이면 getUpdates 충돌(409)을 피하려고 캐시된 값을 사용
+        if (CommandReceiving)
+        {
+            if (!string.IsNullOrEmpty(_lastSeenChatId))
+            {
+                ChatId = _lastSeenChatId;
+                Log($"Chat ID 감지(명령 수신 중): {_lastSeenChatId}");
+            }
+            else
+            {
+                Log("명령 수신 중 — 봇에게 아무 메시지나 보내면 Chat ID가 자동 입력됩니다.");
+            }
+            return;
+        }
+
         Log("Chat ID 자동 감지 중... (텔레그램에서 봇에게 /start 를 먼저 보내세요)");
         var (ok, chatId, msg) = await _telegram.DetectChatIdAsync(BotToken.Trim());
         if (ok)
@@ -128,12 +160,19 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ClearLog() => Logs.Clear();
 
-    // ---------------- 감시 루프 ----------------
+    // ---------------- 감시 시작/정지 ----------------
+    [RelayCommand]
+    private async Task ToggleMonitor()
+    {
+        if (IsMonitoring) await StopAsync();
+        else Start();
+    }
+
     private void Start()
     {
-        if (!_region.IsValid)
+        if (!Regions.Any(r => r.Enabled && r.ToRegion().IsValid))
         {
-            Log("먼저 감시 영역을 지정하세요.");
+            Log("먼저 '＋ 영역 추가'로 감시할 영역을 하나 이상 지정하세요.");
             return;
         }
 
@@ -147,7 +186,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         _cts = new CancellationTokenSource();
         IsMonitoring = true;
-        Log($"감시 시작 (간격 {IntervalMs}ms · 감도 {SensitivityPercent:0.##}% · 픽셀임계 {PixelThreshold} · 확인 {ConfirmFrames}프레임).");
+        int active = Regions.Count(r => r.Enabled);
+        Log($"감시 시작 — 활성 영역 {active}개 (영역별 옵션 적용).");
         _loopTask = Task.Run(() => MonitorLoopAsync(_cts.Token));
     }
 
@@ -156,8 +196,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             _cts?.Cancel();
-            if (_loopTask is not null)
-                await _loopTask;
+            if (_loopTask is not null) await _loopTask;
         }
         catch { /* 취소 예외 무시 */ }
         finally
@@ -171,80 +210,56 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>영역별 런타임 상태(기준/직전 프레임, 연속 카운트, 다음 캡처 시각, 마지막 알림 시각).</summary>
+    private sealed class RegionRuntime
+    {
+        public Bitmap? Baseline;
+        public Bitmap? Prev;
+        public int Streak;
+        public DateTime NextDue = DateTime.MinValue;
+        public DateTime LastNotify = DateTime.MinValue;
+        public void Dispose() { Baseline?.Dispose(); Prev?.Dispose(); }
+    }
+
     private async Task MonitorLoopAsync(CancellationToken ct)
     {
-        Bitmap? prev = null;         // 직전 프레임 (현재 화면이 '움직이는 중'인지 판단)
-        Bitmap? baseline = null;     // 기준 프레임 (마지막으로 안정된/알림 보낸 상태)
-        int stableStreak = 0;        // 기준과 다르면서 '정지' 상태가 연속된 횟수
-        DateTime lastNotify = DateTime.MinValue;
+        var runtimes = new Dictionary<WatchRegion, RegionRuntime>();
 
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                int interval = Math.Max(100, IntervalMs);
-                int pixelTh = Math.Clamp(PixelThreshold, 0, 255);
-                double triggerRatio = Math.Max(0.0, SensitivityPercent) / 100.0;
-                int confirm = Math.Max(1, ConfirmFrames);
-                // '정지'로 볼 프레임간 변화 임계값. 트리거의 절반 이하이면 화면이 멈춘 것으로 본다.
-                double settleRatio = triggerRatio * 0.5;
+                var regions = SnapshotEnabledRegions();
 
-                Bitmap? current = _capture.Capture(_region);
-                if (current is null)
+                // 제거/비활성된 영역의 런타임 정리
+                foreach (var key in runtimes.Keys.Where(k => !regions.Contains(k)).ToList())
                 {
-                    Ui(() => Log("화면 캡처 실패 (영역 확인 필요)."));
-                    await Task.Delay(interval, ct);
-                    continue;
+                    runtimes[key].Dispose();
+                    runtimes.Remove(key);
                 }
 
-                if (baseline is null)
+                DateTime now = DateTime.Now;
+                int minInterval = regions.Count > 0
+                    ? regions.Min(r => Math.Max(100, r.IntervalMs))
+                    : 500;
+
+                foreach (var region in regions)
                 {
-                    // 첫 프레임: 기준으로 삼고 미리보기만 갱신
-                    baseline = (Bitmap)current.Clone();
-                    UpdatePreviewFrom(current);
-                    prev?.Dispose();
-                    prev = current;
-                    await Task.Delay(interval, ct);
-                    continue;
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                double dBase = _detector.Compare(baseline, current, pixelTh).ChangedRatio;
-                double dPrev = prev is null ? 0.0 : _detector.Compare(prev, current, pixelTh).ChangedRatio;
-                double pct = dBase * 100.0;
-                Ui(() => LastChangeText = $"{pct:0.00}% 변화");
-
-                bool changed = triggerRatio > 0 && dBase >= triggerRatio;   // 기준과 의미있게 다름
-                bool settled = dPrev <= settleRatio;                        // 지금 화면이 정지 상태(커서 이동 등 아님)
-
-                if (changed && settled)
-                {
-                    // 변화가 '정지된 상태로' 연속 유지될 때만 카운트 → 순간적 변화 무시
-                    stableStreak++;
-                    if (stableStreak >= confirm)
+                    if (!runtimes.TryGetValue(region, out var rt))
                     {
-                        bool cooled = (DateTime.Now - lastNotify).TotalSeconds >= Math.Max(0, CooldownSeconds);
-                        if (cooled)
-                        {
-                            lastNotify = DateTime.Now;
-                            await NotifyChangeAsync(current, pct, ct);
-                        }
-                        // 알림 여부와 무관하게 새 상태를 기준으로 채택(반복 알림 방지)
-                        baseline.Dispose();
-                        baseline = (Bitmap)current.Clone();
-                        stableStreak = 0;
+                        rt = new RegionRuntime();
+                        runtimes[region] = rt;
                     }
-                }
-                else
-                {
-                    // 기준으로 복귀(일시적 변화가 사라짐) 또는 아직 움직이는 중 → 확정 보류
-                    stableStreak = 0;
+
+                    if (now < rt.NextDue) continue;   // 이 영역의 다음 캡처 시각 전이면 건너뜀
+                    rt.NextDue = now.AddMilliseconds(Math.Max(100, region.IntervalMs));
+
+                    await ProcessRegionAsync(region, rt, ct);
                 }
 
-                UpdatePreviewFrom(current);
-                prev?.Dispose();
-                prev = current;
-
-                await Task.Delay(interval, ct);
+                await Task.Delay(Math.Clamp(minInterval, 100, 2000), ct);
             }
         }
         catch (OperationCanceledException) { /* 정상 종료 */ }
@@ -254,70 +269,336 @@ public sealed partial class MainViewModel : ObservableObject
         }
         finally
         {
-            prev?.Dispose();
-            baseline?.Dispose();
+            foreach (var rt in runtimes.Values) rt.Dispose();
         }
     }
 
-    private async Task NotifyChangeAsync(Bitmap frame, double pct, CancellationToken ct)
+    private async Task ProcessRegionAsync(WatchRegion region, RegionRuntime rt, CancellationToken ct)
     {
+        int pixelTh = Math.Clamp(region.PixelThreshold, 0, 255);
+        double triggerRatio = Math.Max(0.0, region.SensitivityPercent) / 100.0;
+        int confirm = Math.Max(1, region.ConfirmFrames);
+        double settleRatio = triggerRatio * 0.5;
+
+        Bitmap? current = _capture.Capture(region.ToRegion());
+        if (current is null) return;
+
+        try
+        {
+            if (rt.Baseline is null)
+            {
+                rt.Baseline = (Bitmap)current.Clone();
+                UpdateRegionPreview(region, current);
+                rt.Prev?.Dispose();
+                rt.Prev = current;
+                current = null;   // 소유권 이전
+                return;
+            }
+
+            double dBase = _detector.Compare(rt.Baseline, current, pixelTh).ChangedRatio;
+            double dPrev = rt.Prev is null ? 0.0 : _detector.Compare(rt.Prev, current, pixelTh).ChangedRatio;
+            double pct = dBase * 100.0;
+            var r = region;
+            Ui(() => r.LastChangeText = $"{pct:0.00}%");
+
+            bool changed = triggerRatio > 0 && dBase >= triggerRatio;
+            bool settled = dPrev <= settleRatio;
+
+            if (changed && settled)
+            {
+                rt.Streak++;
+                if (rt.Streak >= confirm)
+                {
+                    if ((DateTime.Now - rt.LastNotify).TotalSeconds >= Math.Max(0, region.CooldownSeconds))
+                    {
+                        var keywords = region.KeywordList();
+                        bool pass = true;
+                        if (keywords.Length > 0)
+                        {
+                            var (matched, _, used) = await _ocr.ContainsAnyAsync(current, keywords);
+                            pass = matched;
+                            if (used && !matched)
+                                Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — 키워드 미발견, 알림 생략"));
+                            else if (!used && keywords.Length > 0)
+                                Ui(() => Log($"[{region.Name}] OCR 사용 불가(언어팩 필요) — 키워드 필터 없이 알림"));
+                        }
+
+                        if (pass)
+                        {
+                            rt.LastNotify = DateTime.Now;
+                            await NotifyChangeAsync(region, current, pct, ct);
+                        }
+                    }
+                    rt.Baseline.Dispose();
+                    rt.Baseline = (Bitmap)current.Clone();
+                    rt.Streak = 0;
+                }
+            }
+            else
+            {
+                rt.Streak = 0;
+            }
+
+            UpdateRegionPreview(region, current);
+            rt.Prev?.Dispose();
+            rt.Prev = current;
+            current = null;   // 소유권 이전
+        }
+        finally
+        {
+            current?.Dispose();
+        }
+    }
+
+    private List<WatchRegion> SnapshotEnabledRegions()
+    {
+        List<WatchRegion> list = new();
+        Ui(() => list = Regions.Where(r => r.Enabled && r.ToRegion().IsValid).ToList());
+        return list;
+    }
+
+    private async Task NotifyChangeAsync(WatchRegion region, Bitmap frame, double pct, CancellationToken ct)
+    {
+        string caption = $"🔔 [{region.Name}] 화면 변화 ({pct:0.0}%)\n{region.CoordText}\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}";
+
+        Ui(() =>
+        {
+            Log($"[{region.Name}] 변화 {pct:0.0}% 감지");
+            RaiseToast($"화면 변화 감지: {region.Name}", $"{pct:0.0}% 변화 — {DateTime.Now:HH:mm:ss}");
+        });
+
         string token = BotToken.Trim();
         string chat = ChatId.Trim();
-        string caption = $"🔔 화면 변화 감지 ({pct:0.0}%)\n영역 {_region}\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}";
-
-        Ui(() => Log($"변화 감지 {pct:0.0}% → 텔레그램 전송"));
-
-        (bool ok, string msg) result;
-        if (SendScreenshot)
+        if (token.Length == 0 || chat.Length == 0)
         {
-            byte[] png = ImageHelper.ToPngBytes(frame);
-            result = await _telegram.SendPhotoAsync(token, chat, png, caption, ct);
-        }
-        else
-        {
-            result = await _telegram.SendMessageAsync(token, chat, caption, ct);
+            Ui(() => Log("텔레그램 미설정 — 토스트만 표시."));
+            return;
         }
 
-        Ui(() => Log(result.ok ? "텔레그램 전송 성공" : $"텔레그램 전송 실패: {result.msg}"));
+        (bool ok, string msg) result = region.SendScreenshot
+            ? await _telegram.SendPhotoAsync(token, chat, ImageHelper.ToPngBytes(frame), caption, ct)
+            : await _telegram.SendMessageAsync(token, chat, caption, ct);
+
+        Ui(() => Log(result.ok ? $"[{region.Name}] 텔레그램 전송 성공" : $"[{region.Name}] 전송 실패: {result.msg}"));
     }
 
-    // ---------------- 미리보기 ----------------
-    private void UpdatePreview()
-    {
-        var bmp = _capture.Capture(_region);
-        if (bmp is null) return;
-        using (bmp)
-        {
-            var src = ImageHelper.ToBitmapSource(bmp);
-            Ui(() => PreviewImage = src);
-        }
-    }
-
-    private void UpdatePreviewFrom(Bitmap frame)
+    private void UpdateRegionPreview(WatchRegion region, Bitmap frame)
     {
         var src = ImageHelper.ToBitmapSource(frame);
-        Ui(() => PreviewImage = src);
+        Ui(() => region.Preview = src);
+    }
+
+    // ---------------- 텔레그램 명령 수신 루프 ----------------
+    partial void OnCommandReceivingChanged(bool value)
+    {
+        if (!_ready) return;
+        if (value) StartCommandLoop();
+        else _ = StopCommandLoopAsync();
+    }
+
+    private void StartCommandLoop()
+    {
+        if (_cmdTask is not null) return;
+        if (string.IsNullOrWhiteSpace(BotToken))
+        {
+            Log("텔레그램 명령 수신: 봇 토큰이 필요합니다.");
+            CommandReceiving = false;
+            return;
+        }
+        _cmdCts = new CancellationTokenSource();
+        Log("텔레그램 명령 수신 시작. (봇에게 /help 를 보내보세요)");
+        _cmdTask = Task.Run(() => CommandLoopAsync(_cmdCts.Token));
+    }
+
+    private async Task StopCommandLoopAsync()
+    {
+        if (_cmdCts is null && _cmdTask is null) return;   // 실행 중이 아니면 조용히 반환
+        try
+        {
+            _cmdCts?.Cancel();
+            if (_cmdTask is not null) await _cmdTask;
+        }
+        catch { /* 무시 */ }
+        finally
+        {
+            _cmdCts?.Dispose();
+            _cmdCts = null;
+            _cmdTask = null;
+            Log("텔레그램 명령 수신 중지.");
+        }
+    }
+
+    private async Task CommandLoopAsync(CancellationToken ct)
+    {
+        string token = BotToken.Trim();
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var (ok, updates, msg) = await _telegram.GetUpdatesAsync(token, _cmdOffset, 25, ct);
+                if (!ok)
+                {
+                    Ui(() => Log($"명령 수신 대기... ({msg})"));
+                    await Task.Delay(3000, ct);
+                    continue;
+                }
+
+                foreach (var u in updates)
+                {
+                    _cmdOffset = u.UpdateId + 1;
+                    if (string.IsNullOrEmpty(u.ChatId)) continue;
+
+                    _lastSeenChatId = u.ChatId;
+
+                    string configured = "";
+                    Ui(() =>
+                    {
+                        if (string.IsNullOrWhiteSpace(ChatId)) ChatId = u.ChatId;  // 최초 자동 채움
+                        configured = ChatId.Trim();
+                    });
+
+                    // 보안: 설정된 Chat ID 외 발신자는 무시
+                    if (!string.IsNullOrEmpty(configured) && u.ChatId != configured) continue;
+
+                    await HandleCommandAsync(token, u.ChatId, u.Text.Trim(), ct);
+                }
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                Ui(() => Log($"명령 루프 오류: {ex.Message}"));
+                await Task.Delay(3000, ct);
+            }
+        }
+    }
+
+    private async Task HandleCommandAsync(string token, string chatId, string text, CancellationToken ct)
+    {
+        string cmd = text.ToLowerInvariant();
+        int at = cmd.IndexOf('@');            // /shot@MyBot 형태 정리
+        if (at >= 0) cmd = cmd[..at];
+
+        if (cmd.StartsWith("/shot") || cmd.StartsWith("/full") || cmd.StartsWith("/screen"))
+        {
+            Ui(() => Log("원격 명령 /shot — 전체 모니터 캡처 전송"));
+            var bmp = _capture.CaptureVirtualScreen();
+            if (bmp is null)
+            {
+                await _telegram.SendMessageAsync(token, chatId, "전체 화면 캡처에 실패했습니다.", ct);
+                return;
+            }
+            using (bmp)
+            {
+                byte[] png = ImageHelper.ToPngBytes(bmp);
+                var (ok, msg) = await _telegram.SendPhotoAsync(token, chatId,
+                    png, $"🖥 전체 화면 ({bmp.Width}×{bmp.Height})\n{DateTime.Now:yyyy-MM-dd HH:mm:ss}", ct);
+                Ui(() => Log(ok ? "전체 화면 전송 성공" : $"전체 화면 전송 실패: {msg}"));
+            }
+        }
+        else if (cmd.StartsWith("/status"))
+        {
+            bool mon = false; int cnt = 0;
+            Ui(() => { mon = IsMonitoring; cnt = Regions.Count(r => r.Enabled); });
+            await _telegram.SendMessageAsync(token, chatId,
+                $"상태: {(mon ? "감시 중" : "정지")}\n활성 영역: {cnt}개\n버전: v{CurrentVersion}", ct);
+        }
+        else if (cmd.StartsWith("/go") || cmd.StartsWith("/watch"))
+        {
+            Ui(() => { if (!IsMonitoring) ToggleMonitorCommand.Execute(null); });
+            await _telegram.SendMessageAsync(token, chatId, "감시를 시작했습니다.", ct);
+        }
+        else if (cmd.StartsWith("/stop"))
+        {
+            Ui(() => { if (IsMonitoring) ToggleMonitorCommand.Execute(null); });
+            await _telegram.SendMessageAsync(token, chatId, "감시를 정지했습니다.", ct);
+        }
+        else if (cmd.StartsWith("/start") || cmd.StartsWith("/help"))
+        {
+            await _telegram.SendMessageAsync(token, chatId,
+                "PixelWatch 원격 명령\n" +
+                "/shot - 전체 모니터 스크린샷\n" +
+                "/status - 현재 상태\n" +
+                "/go - 감시 시작\n" +
+                "/stop - 감시 정지\n" +
+                "/help - 도움말", ct);
+        }
+        // 알 수 없는 명령은 무시
+    }
+
+    // ---------------- 자동 업데이트 ----------------
+    [RelayCommand]
+    private async Task CheckUpdate()
+    {
+        Log("업데이트 확인 중...");
+        try
+        {
+            var cur = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+            var info = await _updateService.CheckAsync(cur);
+            if (info.Available)
+            {
+                Log($"새 버전 {info.LatestVersion} 발견 (현재 {info.CurrentVersion}).");
+                Ui(() => UpdateAvailable?.Invoke(info));
+            }
+            else
+            {
+                Log($"최신 버전입니다 (현재 v{info.CurrentVersion}).");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"업데이트 확인 실패: {ex.Message}");
+        }
+    }
+
+    private async Task AutoCheckUpdateAsync()
+    {
+        try
+        {
+            var cur = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+            var info = await _updateService.CheckAsync(cur);
+            if (info.Available)
+            {
+                Ui(() =>
+                {
+                    Log($"새 버전 {info.LatestVersion} 사용 가능.");
+                    RaiseToast("PixelWatch 업데이트", $"새 버전 {info.LatestVersion} 사용 가능");
+                    UpdateAvailable?.Invoke(info);
+                });
+            }
+        }
+        catch { /* 자동 확인 실패는 조용히 무시 */ }
+    }
+
+    public async Task ApplyUpdateAsync(UpdateService.UpdateInfo info)
+    {
+        if (IsMonitoring) await StopAsync();
+        await StopCommandLoopAsync();
+        PersistSettings();
+        await _updateService.DownloadAndApplyAsync(info.DownloadUrl, m => Ui(() => Log(m)));
+        Log("업데이트 적용을 위해 종료합니다...");
     }
 
     // ---------------- 유틸 ----------------
+    private void RaiseToast(string title, string message)
+    {
+        if (ToastEnabled) ToastRequested?.Invoke(title, message);
+    }
+
     public void PersistSettings()
     {
         _settings.BotToken = BotToken.Trim();
         _settings.ChatId = ChatId.Trim();
-        _settings.IntervalMs = IntervalMs;
-        _settings.SensitivityPercent = SensitivityPercent;
-        _settings.PixelThreshold = PixelThreshold;
-        _settings.CooldownSeconds = CooldownSeconds;
-        _settings.ConfirmFrames = ConfirmFrames;
-        _settings.SendScreenshot = SendScreenshot;
         _settings.KeepAwake = KeepAwake;
-        _settings.ApplyRegion(_region);
+        _settings.ToastEnabled = ToastEnabled;
+        _settings.CommandReceiving = CommandReceiving;
+        _settings.Regions = Regions.Select(r => r.ToData()).ToList();
         _settings.Save();
     }
 
     public async Task ShutdownAsync()
     {
         if (IsMonitoring) await StopAsync();
+        await StopCommandLoopAsync();
         _keepAwakeService.Reset();
         PersistSettings();
     }

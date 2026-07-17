@@ -60,77 +60,116 @@
             <Border Grid.Column="0" Background="{StaticResource Panel}" CornerRadius="10" Padding="16">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
-                        <!-- 영역 -->
-                        <TextBlock Text="감시 영역" Style="{StaticResource Label}" />
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="8" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Background="#20202A" CornerRadius="4" Padding="8,7">
-                                <TextBlock Text="{Binding RegionDisplay}" FontFamily="Consolas" FontSize="13"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                            </Border>
-                            <Button Grid.Column="2" Content="영역 지정" Style="{StaticResource Btn}"
-                                    Command="{Binding SelectRegionCommand}" />
-                        </Grid>
+                        <!-- 감시 영역 (다중) -->
+                        <DockPanel>
+                            <TextBlock Text="감시 영역" Style="{StaticResource Label}" DockPanel.Dock="Left"
+                                       VerticalAlignment="Center" Margin="0" />
+                            <Button Content="＋ 영역 추가" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                    Style="{StaticResource Btn}" Padding="10,5"
+                                    Command="{Binding AddRegionCommand}" />
+                        </DockPanel>
+                        <ItemsControl ItemsSource="{Binding Regions}" Margin="0,8,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#20202A" CornerRadius="8" Padding="10,8" Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <!-- 헤더: 사용 · 이름/좌표 · 삭제 -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox Grid.Column="0" IsChecked="{Binding Enabled}"
+                                                          VerticalAlignment="Center" Margin="0,0,8,0"
+                                                          ToolTip="이 영역 감시 사용/해제" />
+                                                <StackPanel Grid.Column="1">
+                                                    <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                                             Background="Transparent" BorderThickness="0" Padding="0"
+                                                             FontSize="13" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding CoordText}" Foreground="{StaticResource FgDim}"
+                                                               FontFamily="Consolas" FontSize="10" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" Content="✕" VerticalAlignment="Center"
+                                                        Background="Transparent" Foreground="{StaticResource Danger}"
+                                                        BorderThickness="0" Cursor="Hand" FontSize="14" Padding="6,0"
+                                                        ToolTip="영역 삭제"
+                                                        Command="{Binding DataContext.RemoveRegionCommand,
+                                                                  RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}" />
+                                            </Grid>
+
+                                            <Separator Margin="0,8" Background="#33FFFFFF" />
+
+                                            <!-- 영역별 옵션 -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="10" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="간격 (ms)" Style="{StaticResource Label}" />
+                                                    <TextBox Text="{Binding IntervalMs, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2">
+                                                    <TextBlock Text="쿨다운 (초)" Style="{StaticResource Label}" />
+                                                    <TextBox Text="{Binding CooldownSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <Grid Margin="0,8,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="10" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="감도 (변화 %)" Style="{StaticResource Label}" />
+                                                    <TextBox Text="{Binding SensitivityPercent, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2">
+                                                    <TextBlock Text="픽셀 임계값" Style="{StaticResource Label}" />
+                                                    <TextBox Text="{Binding PixelThreshold, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <Grid Margin="0,8,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="10" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="확인 프레임" Style="{StaticResource Label}" />
+                                                    <TextBox Text="{Binding ConfirmFrames, UpdateSourceTrigger=PropertyChanged}" />
+                                                </StackPanel>
+                                                <CheckBox Grid.Column="2" Content="이미지 전송" VerticalAlignment="Bottom"
+                                                          Margin="0,0,0,6" IsChecked="{Binding SendScreenshot}" />
+                                            </Grid>
+
+                                            <TextBlock Text="알림 키워드 (OCR · 쉼표 구분, 비우면 모든 변화)"
+                                                       Style="{StaticResource Label}" Margin="0,8,0,4" />
+                                            <TextBox Text="{Binding Keywords, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="지정 시, 변화 화면을 글자 인식(OCR)해 이 단어가 보일 때만 알림합니다." />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="아직 영역이 없습니다. '＋ 영역 추가'로 드래그해 지정하세요."
+                                   Foreground="{StaticResource FgDim}" FontSize="11" Margin="2,2,0,0"
+                                   TextWrapping="Wrap"
+                                   Visibility="{Binding Regions.Count, Converter={StaticResource ZeroToVisible}}" />
 
                         <Separator Margin="0,16" Background="#3A3A45" />
 
-                        <!-- 감지 파라미터 -->
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="감시 간격 (ms)" Style="{StaticResource Label}" />
-                                <TextBox Text="{Binding IntervalMs, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="쿨다운 (초)" Style="{StaticResource Label}" />
-                                <TextBox Text="{Binding CooldownSeconds, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                        </Grid>
-
-                        <Grid Margin="0,12,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="감도 (변화 %)" Style="{StaticResource Label}" />
-                                <TextBox Text="{Binding SensitivityPercent, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="픽셀 임계값 (0-255)" Style="{StaticResource Label}" />
-                                <TextBox Text="{Binding PixelThreshold, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                        </Grid>
-
-                        <Grid Margin="0,12,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="연속 확인 프레임" Style="{StaticResource Label}" />
-                                <TextBox Text="{Binding ConfirmFrames, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                            <TextBlock Grid.Column="2" VerticalAlignment="Center"
-                                       Text="값이 클수록 커서 통과 등 순간 변화를 무시합니다."
-                                       Foreground="{StaticResource FgDim}" FontSize="11" TextWrapping="Wrap" />
-                        </Grid>
-
-                        <StackPanel Margin="0,14,0,0">
-                            <CheckBox Content="변화 시 캡처 이미지 함께 전송"
-                                      IsChecked="{Binding SendScreenshot}" Margin="0,0,0,8" />
+                        <!-- 전역 옵션 -->
+                        <StackPanel>
+                            <CheckBox Content="Windows 토스트 알림 표시"
+                                      IsChecked="{Binding ToastEnabled}" Margin="0,0,0,8" />
                             <CheckBox Content="감시 중 절전·화면 꺼짐 방지"
-                                      IsChecked="{Binding KeepAwake}" />
+                                      IsChecked="{Binding KeepAwake}" Margin="0,0,0,8" />
+                            <CheckBox Content="텔레그램 원격 명령 수신 (/shot 전체화면 등)"
+                                      IsChecked="{Binding CommandReceiving}" />
                         </StackPanel>
 
                         <Separator Margin="0,16" Background="#3A3A45" />
@@ -163,6 +202,16 @@
 
                         <Button Style="{StaticResource BtnToggle}" Height="44" FontSize="15"
                                 Command="{Binding ToggleMonitorCommand}" />
+
+                        <DockPanel Margin="0,12,0,0">
+                            <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center"
+                                       Text="{Binding CurrentVersion, StringFormat=버전 v{0}}"
+                                       Foreground="{StaticResource FgDim}" FontSize="11" />
+                            <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Content="업데이트 확인"
+                                    Background="Transparent" Foreground="{StaticResource Accent}"
+                                    BorderThickness="0" Cursor="Hand" Padding="4,0" FontSize="12"
+                                    Command="{Binding CheckUpdateCommand}" />
+                        </DockPanel>
                     </StackPanel>
                 </ScrollViewer>
             </Border>
@@ -175,29 +224,45 @@
                     <RowDefinition Height="200" />
                 </Grid.RowDefinitions>
 
-                <!-- 미리보기 -->
+                <!-- 미리보기 (영역별) -->
                 <Border Grid.Row="0" Background="{StaticResource Panel}" CornerRadius="10" Padding="12">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-                            <TextBlock Text="미리보기" Style="{StaticResource Label}" Margin="0" DockPanel.Dock="Left" />
-                            <TextBlock Text="{Binding LastChangeText}" HorizontalAlignment="Right"
-                                       Foreground="{StaticResource Accent}" FontFamily="Consolas" FontSize="12" />
-                        </DockPanel>
-                        <Border Grid.Row="1" Background="#141419" CornerRadius="6">
-                            <Grid>
-                                <TextBlock Text="영역을 지정하면 여기에 미리보기가 표시됩니다."
-                                           Foreground="{StaticResource FgDim}" FontSize="12"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Visibility="{Binding PreviewImage, Converter={StaticResource NullToVisible}}" />
-                                <Image Source="{Binding PreviewImage}" Stretch="Uniform" Margin="4"
-                                       RenderOptions.BitmapScalingMode="HighQuality" />
-                            </Grid>
-                        </Border>
+                        <TextBlock Grid.Row="0" Text="영역별 실시간 미리보기" Style="{StaticResource Label}"
+                                   Margin="0,0,0,8" />
+                        <Grid Grid.Row="1">
+                            <TextBlock Text="영역을 추가하면 여기에 실시간 미리보기가 표시됩니다."
+                                       Foreground="{StaticResource FgDim}" FontSize="12"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Visibility="{Binding Regions.Count, Converter={StaticResource ZeroToVisible}}" />
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ItemsControl ItemsSource="{Binding Regions}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#141419" CornerRadius="6" Padding="8"
+                                                    Margin="0,0,0,8">
+                                                <DockPanel>
+                                                    <DockPanel DockPanel.Dock="Top" Margin="2,0,2,6">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                                   DockPanel.Dock="Left" />
+                                                        <TextBlock Text="{Binding LastChangeText}"
+                                                                   HorizontalAlignment="Right"
+                                                                   Foreground="{StaticResource Accent}"
+                                                                   FontFamily="Consolas" FontSize="12" />
+                                                    </DockPanel>
+                                                    <Image Source="{Binding Preview}" Stretch="Uniform"
+                                                           MaxHeight="200" HorizontalAlignment="Center"
+                                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                                </DockPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
                     </Grid>
                 </Border>
 
