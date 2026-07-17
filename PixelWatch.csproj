@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>PixelWatch</AssemblyName>
+    <RootNamespace>PixelWatch</RootNamespace>
+    <!-- WPF가 주도하는 앱: 프로세스 DPI 인식은 app.manifest(PerMonitorV2)로 지정한다.
+         WinForms의 SetHighDpiMode 권고 경고는 의도적으로 억제. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <Version>1.0.0</Version>
+    <AssemblyTitle>PixelWatch - 화면 변화 감시기</AssemblyTitle>
+    <Company>H.Soft</Company>
+    <Authors>Hyun-woo Bae</Authors>
+    <Product>PixelWatch</Product>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="app.ico" />
+  </ItemGroup>
+
+</Project>

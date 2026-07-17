@@ -1,0 +1,240 @@
+<Window x:Class="PixelWatch.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PixelWatch · 화면 변화 감시기" Height="640" Width="960"
+        MinHeight="560" MinWidth="880"
+        Background="{StaticResource Bg}"
+        Icon="app.ico"
+        WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <Style x:Key="BtnToggle" TargetType="Button" BasedOn="{StaticResource Btn}">
+            <Setter Property="Content" Value="▶  감시 시작" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsMonitoring}" Value="True">
+                    <Setter Property="Content" Value="■  감시 정지" />
+                    <Setter Property="Background" Value="{StaticResource Danger}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 헤더 -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="🖥️" FontSize="22" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <TextBlock Text="PixelWatch" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                <TextBlock Text="화면 변화 → 텔레그램 알림" FontSize="13"
+                           Foreground="{StaticResource FgDim}" VerticalAlignment="Bottom" Margin="10,0,0,3" />
+            </StackPanel>
+            <TextBlock Text="{Binding StatusText}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                       FontSize="15" FontWeight="Bold">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{StaticResource FgDim}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsMonitoring}" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource Ok}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Grid>
+
+        <!-- 본문 2단 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="380" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 좌측: 설정 패널 -->
+            <Border Grid.Column="0" Background="{StaticResource Panel}" CornerRadius="10" Padding="16">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <!-- 영역 -->
+                        <TextBlock Text="감시 영역" Style="{StaticResource Label}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#20202A" CornerRadius="4" Padding="8,7">
+                                <TextBlock Text="{Binding RegionDisplay}" FontFamily="Consolas" FontSize="13"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </Border>
+                            <Button Grid.Column="2" Content="영역 지정" Style="{StaticResource Btn}"
+                                    Command="{Binding SelectRegionCommand}" />
+                        </Grid>
+
+                        <Separator Margin="0,16" Background="#3A3A45" />
+
+                        <!-- 감지 파라미터 -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="감시 간격 (ms)" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding IntervalMs, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="쿨다운 (초)" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding CooldownSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="감도 (변화 %)" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding SensitivityPercent, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="픽셀 임계값 (0-255)" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding PixelThreshold, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="연속 확인 프레임" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding ConfirmFrames, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" VerticalAlignment="Center"
+                                       Text="값이 클수록 커서 통과 등 순간 변화를 무시합니다."
+                                       Foreground="{StaticResource FgDim}" FontSize="11" TextWrapping="Wrap" />
+                        </Grid>
+
+                        <StackPanel Margin="0,14,0,0">
+                            <CheckBox Content="변화 시 캡처 이미지 함께 전송"
+                                      IsChecked="{Binding SendScreenshot}" Margin="0,0,0,8" />
+                            <CheckBox Content="감시 중 절전·화면 꺼짐 방지"
+                                      IsChecked="{Binding KeepAwake}" />
+                        </StackPanel>
+
+                        <Separator Margin="0,16" Background="#3A3A45" />
+
+                        <!-- 텔레그램 -->
+                        <TextBlock Text="텔레그램 봇 토큰" Style="{StaticResource Label}" />
+                        <TextBox Text="{Binding BotToken, UpdateSourceTrigger=PropertyChanged}" FontSize="11"
+                                 FontFamily="Consolas" />
+
+                        <TextBlock Text="Chat ID" Style="{StaticResource Label}" Margin="0,12,0,4" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0" Text="{Binding ChatId, UpdateSourceTrigger=PropertyChanged}"
+                                     FontFamily="Consolas" />
+                            <Button Grid.Column="2" Content="자동 감지" Style="{StaticResource BtnGhost}"
+                                    Command="{Binding DetectChatIdCommand}" />
+                        </Grid>
+                        <TextBlock Text="※ 먼저 텔레그램에서 봇에게 /start 를 보낸 뒤 '자동 감지'를 누르세요."
+                                   Foreground="{StaticResource FgDim}" FontSize="11" Margin="0,6,0,0"
+                                   TextWrapping="Wrap" />
+
+                        <Button Content="테스트 알림 보내기" Style="{StaticResource BtnGhost}" Margin="0,10,0,0"
+                                Command="{Binding TestNotifyCommand}" />
+
+                        <Separator Margin="0,16" Background="#3A3A45" />
+
+                        <Button Style="{StaticResource BtnToggle}" Height="44" FontSize="15"
+                                Command="{Binding ToggleMonitorCommand}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- 우측: 미리보기 + 로그 -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="12" />
+                    <RowDefinition Height="200" />
+                </Grid.RowDefinitions>
+
+                <!-- 미리보기 -->
+                <Border Grid.Row="0" Background="{StaticResource Panel}" CornerRadius="10" Padding="12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="미리보기" Style="{StaticResource Label}" Margin="0" DockPanel.Dock="Left" />
+                            <TextBlock Text="{Binding LastChangeText}" HorizontalAlignment="Right"
+                                       Foreground="{StaticResource Accent}" FontFamily="Consolas" FontSize="12" />
+                        </DockPanel>
+                        <Border Grid.Row="1" Background="#141419" CornerRadius="6">
+                            <Grid>
+                                <TextBlock Text="영역을 지정하면 여기에 미리보기가 표시됩니다."
+                                           Foreground="{StaticResource FgDim}" FontSize="12"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="{Binding PreviewImage, Converter={StaticResource NullToVisible}}" />
+                                <Image Source="{Binding PreviewImage}" Stretch="Uniform" Margin="4"
+                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- 로그 -->
+                <Border Grid.Row="2" Background="{StaticResource Panel}" CornerRadius="10" Padding="12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock Text="로그" Style="{StaticResource Label}" Margin="0" DockPanel.Dock="Left" />
+                            <Button Content="지우기" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                    Background="Transparent" Foreground="{StaticResource FgDim}"
+                                    BorderThickness="0" Cursor="Hand" Padding="4,0"
+                                    Command="{Binding ClearLogCommand}" />
+                        </DockPanel>
+                        <ListBox Grid.Row="1" ItemsSource="{Binding Logs}" Background="Transparent"
+                                 BorderThickness="0" Foreground="{StaticResource Fg}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Background" Value="Transparent" />
+                                    <Setter Property="Padding" Value="0,1" />
+                                    <Setter Property="Foreground" Value="{StaticResource Fg}" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="12"
+                                               TextWrapping="Wrap" Foreground="{StaticResource Fg}" />
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

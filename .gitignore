@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+publish/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+
+# VS / Rider
+.vs/
+.idea/
+*.user
+*.suo
+
+# Artifacts
+*.pdb
+*.dll
+*.exe
+
+# Local settings / secrets (봇 토큰·Chat ID 등은 %AppData%에만 저장)
+settings.json
+*.local.json
