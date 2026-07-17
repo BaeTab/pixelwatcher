@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Text;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Globalization;
 using Windows.Graphics.Imaging;
@@ -46,10 +47,13 @@ public sealed class OcrService
         EnsureEngine();
         if (_engine is null) return null;
 
+        // 채팅 글씨처럼 작은 영역은 글자가 작아 인식률이 급락한다. 필요 시 확대해서 넘긴다.
+        Bitmap? upscaled = MaybeUpscale(bmp);
+        Bitmap source = upscaled ?? bmp;
         try
         {
             using var ms = new MemoryStream();
-            bmp.Save(ms, ImageFormat.Bmp);
+            source.Save(ms, ImageFormat.Bmp);
             ms.Position = 0;
 
             using var ras = new InMemoryRandomAccessStream();
@@ -66,6 +70,51 @@ public sealed class OcrService
         {
             return null;
         }
+        finally
+        {
+            upscaled?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// OCR 인식률을 위해 가장 긴 변이 <c>MinSide</c>에 못 미치면 고품질로 확대한다.
+    /// 확대가 필요 없으면 null(원본 그대로 사용)을 반환한다.
+    /// </summary>
+    private static Bitmap? MaybeUpscale(Bitmap bmp)
+    {
+        const int MinSide = 600;
+        int longest = Math.Max(bmp.Width, bmp.Height);
+        if (longest <= 0 || longest >= MinSide) return null;
+
+        double scale = Math.Min(4.0, (double)MinSide / longest);
+        if (scale <= 1.0) return null;
+
+        int w = Math.Max(1, (int)Math.Round(bmp.Width * scale));
+        int h = Math.Max(1, (int)Math.Round(bmp.Height * scale));
+
+        var scaled = new Bitmap(w, h);
+        try
+        {
+            using var g = Graphics.FromImage(scaled);
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            g.DrawImage(bmp, 0, 0, w, h);
+            return scaled;
+        }
+        catch
+        {
+            scaled.Dispose();
+            return null;
+        }
+    }
+
+    /// <summary>공백/개행을 모두 제거한다. 한글 OCR이 음절을 공백으로 쪼개는 문제("토 리")를 흡수한다.</summary>
+    private static string StripWhitespace(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (char c in s)
+            if (!char.IsWhiteSpace(c)) sb.Append(c);
+        return sb.ToString();
     }
 
     /// <summary>
@@ -82,9 +131,14 @@ public sealed class OcrService
         string? text = await RecognizeAsync(bmp);
         if (text is null) return (true, null, false);
 
+        // 한글 OCR은 "토리"를 "토 리"로 쪼갤 수 있으므로, 양쪽 모두 공백을 제거하고 비교한다.
+        string haystack = StripWhitespace(text);
+
         foreach (var kw in keywords)
         {
-            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase))
+            string needle = StripWhitespace(kw);
+            if (needle.Length == 0) continue;
+            if (haystack.Contains(needle, StringComparison.OrdinalIgnoreCase))
                 return (true, text, true);
         }
         return (false, text, true);

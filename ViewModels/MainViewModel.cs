@@ -348,11 +348,14 @@ public sealed partial class MainViewModel : ObservableObject
                         bool pass = true;
                         if (keywords.Length > 0)
                         {
-                            var (matched, _, used) = await _ocr.ContainsAnyAsync(current, keywords);
+                            var (matched, ocrText, used) = await _ocr.ContainsAnyAsync(current, keywords);
                             pass = matched;
                             if (used && !matched)
-                                Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — 키워드 미발견, 알림 생략"));
-                            else if (!used && keywords.Length > 0)
+                            {
+                                string seen = OcrSnippet(ocrText);
+                                Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — 키워드 미발견, 알림 생략 · OCR:「{seen}」"));
+                            }
+                            else if (!used)
                                 Ui(() => Log($"[{region.Name}] OCR 사용 불가(언어팩 필요) — 키워드 필터 없이 알림"));
                         }
 
@@ -419,6 +422,15 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var src = ImageHelper.ToBitmapSource(frame);
         Ui(() => region.Preview = src);
+    }
+
+    /// <summary>키워드 미발견 진단용: OCR이 실제로 읽은 텍스트를 한 줄로 축약한다.</summary>
+    private static string OcrSnippet(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "(빈 텍스트)";
+        string oneLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        while (oneLine.Contains("  ")) oneLine = oneLine.Replace("  ", " ");
+        return oneLine.Length <= 60 ? oneLine : oneLine[..60] + "…";
     }
 
     // ---------------- 텔레그램 명령 수신 루프 ----------------
