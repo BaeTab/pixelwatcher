@@ -25,6 +25,12 @@ public sealed class OcrService
         get { EnsureEngine(); return _engine is not null; }
     }
 
+    /// <summary>현재 OCR 엔진의 인식 언어(예: "한국어"). 엔진이 없으면 null. 진단 로그용.</summary>
+    public string? EngineLanguage
+    {
+        get { EnsureEngine(); return _engine?.RecognizerLanguage?.DisplayName; }
+    }
+
     private void EnsureEngine()
     {
         if (_tried) return;
@@ -41,15 +47,34 @@ public sealed class OcrService
         }
     }
 
-    /// <summary>비트맵에서 인식한 전체 텍스트를 반환한다. 실패/미지원 시 null.</summary>
+    /// <summary>
+    /// 비트맵에서 인식한 전체 텍스트를 반환한다. 실패/미지원 시 null.
+    /// <para>
+    /// <b>원본 + 확대본 2패스</b>로 인식해 합친다. 실측 결과, 큰 글씨는 원본이,
+    /// 작은 글씨는 확대본이 더 잘 읽고(원본은 작은 글씨에서 빈 결과가 나오기도 함),
+    /// 반대로 큰 글씨는 과확대 시 빈 결과가 나오기도 한다. 둘을 합치면 어느 쪽이든
+    /// 한 번이라도 읽은 글자를 놓치지 않는다.
+    /// </para>
+    /// </summary>
     public async Task<string?> RecognizeAsync(Bitmap bmp)
     {
         EnsureEngine();
         if (_engine is null) return null;
 
-        // 채팅 글씨처럼 작은 영역은 글자가 작아 인식률이 급락한다. 필요 시 확대해서 넘긴다.
-        Bitmap? upscaled = MaybeUpscale(bmp);
-        Bitmap source = upscaled ?? bmp;
+        string? raw = await RecognizeCoreAsync(bmp);
+
+        string? up = null;
+        using (var upscaled = MaybeUpscale(bmp))
+            if (upscaled is not null) up = await RecognizeCoreAsync(upscaled);
+
+        if (raw is null && up is null) return null;
+        return ((raw ?? "") + "\n" + (up ?? "")).Trim();
+    }
+
+    /// <summary>주어진 비트맵을 그대로 OCR한다(확대 없음). 실패 시 null.</summary>
+    private async Task<string?> RecognizeCoreAsync(Bitmap source)
+    {
+        if (_engine is null) return null;
         try
         {
             using var ms = new MemoryStream();
@@ -70,24 +95,29 @@ public sealed class OcrService
         {
             return null;
         }
-        finally
-        {
-            upscaled?.Dispose();
-        }
     }
 
     /// <summary>
-    /// OCR 인식률을 위해 가장 긴 변이 <c>MinSide</c>에 못 미치면 고품질로 확대한다.
-    /// 확대가 필요 없으면 null(원본 그대로 사용)을 반환한다.
+    /// OCR 인식률을 위해 이미지를 목표 해상도까지 고품질로 확대한다.
+    /// <para>
+    /// Windows OCR은 글자가 일정 픽셀 이상이어야 인식하며, 화면 캡처의 작은 글씨(≈11pt)는
+    /// 원본 그대로면 <b>빈 결과</b>가 나온다(실측). 채팅 영역은 대개 폭이 커서 "영역 크기"
+    /// 기준으로 확대하면 정작 글씨가 작은 넓은 영역이 확대되지 않는다. 그래서 영역 크기와
+    /// 무관하게 <see cref="TargetLongest"/>까지 확대해 글씨 자체를 키운다.
+    /// </para>
+    /// 이미 충분히 크면 null(원본 그대로 사용)을 반환한다.
     /// </summary>
     private static Bitmap? MaybeUpscale(Bitmap bmp)
     {
-        const int MinSide = 600;
-        int longest = Math.Max(bmp.Width, bmp.Height);
-        if (longest <= 0 || longest >= MinSide) return null;
+        const double TargetLongest = 1800.0;  // 이 해상도까지 키우면 11pt급 작은 글씨도 안정 인식(실측)
+        const double MaxScale = 4.0;           // 초소형 영역 과확대 방지
+        const double MinUsefulScale = 1.2;     // 이미 충분히 크면 확대 생략
 
-        double scale = Math.Min(4.0, (double)MinSide / longest);
-        if (scale <= 1.0) return null;
+        int longest = Math.Max(bmp.Width, bmp.Height);
+        if (longest <= 0) return null;
+
+        double scale = Math.Clamp(TargetLongest / longest, 1.0, MaxScale);
+        if (scale < MinUsefulScale) return null;
 
         int w = Math.Max(1, (int)Math.Round(bmp.Width * scale));
         int h = Math.Max(1, (int)Math.Round(bmp.Height * scale));
@@ -118,29 +148,46 @@ public sealed class OcrService
     }
 
     /// <summary>
-    /// 비트맵을 OCR해서 키워드 중 하나라도 포함되면 true.
-    /// keywords가 비어 있으면(필터 없음) 항상 true.
-    /// OCR 엔진이 없으면(언어팩 미설치) 필터를 적용할 수 없으므로 true로 통과시킨다.
+    /// 비트맵을 OCR해서 키워드 포함 여부를 판정한다. 무음 실패를 피하기 위해
+    /// <see cref="OcrKeywordResult.NotMatched"/>(글자는 읽었으나 키워드가 없음)일 때만
+    /// 알림을 억제하고, 그 외(필터 없음·언어팩 없음·판독 불가)는 통과시킨다.
     /// </summary>
-    public async Task<(bool matched, string? text, bool ocrUsed)> ContainsAnyAsync(Bitmap bmp, string[] keywords)
+    public async Task<(OcrKeywordResult result, string? text)> ContainsAnyAsync(Bitmap bmp, string[] keywords)
     {
-        if (keywords.Length == 0) return (true, null, false);
+        if (keywords.Length == 0) return (OcrKeywordResult.NoFilter, null);
         EnsureEngine();
-        if (_engine is null) return (true, null, false);
+        if (_engine is null) return (OcrKeywordResult.EngineMissing, null);
 
         string? text = await RecognizeAsync(bmp);
-        if (text is null) return (true, null, false);
 
         // 한글 OCR은 "토리"를 "토 리"로 쪼갤 수 있으므로, 양쪽 모두 공백을 제거하고 비교한다.
-        string haystack = StripWhitespace(text);
+        string haystack = text is null ? "" : StripWhitespace(text);
+
+        // 아무 글자도 못 읽었으면(글씨가 너무 작음 등) 필터 판단 불가 → 무음 실패 방지 위해 통과.
+        if (haystack.Length == 0) return (OcrKeywordResult.Unreadable, text);
 
         foreach (var kw in keywords)
         {
             string needle = StripWhitespace(kw);
             if (needle.Length == 0) continue;
             if (haystack.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                return (true, text, true);
+                return (OcrKeywordResult.Matched, text);
         }
-        return (false, text, true);
+        return (OcrKeywordResult.NotMatched, text);
     }
+}
+
+/// <summary>OCR 키워드 필터 판정 결과.</summary>
+public enum OcrKeywordResult
+{
+    /// <summary>키워드 미지정 — 필터 없음(통과).</summary>
+    NoFilter,
+    /// <summary>OCR 언어팩 미설치 — 필터 적용 불가(통과).</summary>
+    EngineMissing,
+    /// <summary>글자를 하나도 못 읽음 — 판정 불가, 무음 실패 방지 위해 통과.</summary>
+    Unreadable,
+    /// <summary>키워드 발견(통과).</summary>
+    Matched,
+    /// <summary>글자는 읽었으나 키워드 없음 — 알림 억제.</summary>
+    NotMatched,
 }

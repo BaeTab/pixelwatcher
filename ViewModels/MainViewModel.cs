@@ -206,6 +206,12 @@ public sealed partial class MainViewModel : ObservableObject
         IsMonitoring = true;
         int active = Regions.Count(r => r.Enabled);
         Log($"감시 시작 — 활성 영역 {active}개 (영역별 옵션 적용).");
+
+        // 키워드를 쓰는 영역이 있으면 OCR 언어를 알려 준다(한국어팩 미설치 조기 발견용).
+        if (Regions.Any(r => r.Enabled && r.KeywordList().Length > 0))
+            Log(_ocr.Available
+                ? $"OCR 준비됨 — 인식 언어: {_ocr.EngineLanguage}"
+                : "OCR 언어팩 미설치 — 키워드 필터 없이 모든 변화를 알립니다.");
         _loopTask = Task.Run(() => MonitorLoopAsync(_cts.Token));
     }
 
@@ -348,15 +354,22 @@ public sealed partial class MainViewModel : ObservableObject
                         bool pass = true;
                         if (keywords.Length > 0)
                         {
-                            var (matched, ocrText, used) = await _ocr.ContainsAnyAsync(current, keywords);
-                            pass = matched;
-                            if (used && !matched)
+                            var (res, ocrText) = await _ocr.ContainsAnyAsync(current, keywords);
+                            pass = res != OcrKeywordResult.NotMatched;   // 키워드 미발견일 때만 억제
+                            switch (res)
                             {
-                                string seen = OcrSnippet(ocrText);
-                                Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — 키워드 미발견, 알림 생략 · OCR:「{seen}」"));
+                                case OcrKeywordResult.NotMatched:
+                                    string seen = OcrSnippet(ocrText);
+                                    Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — 키워드 미발견, 알림 생략 · OCR:「{seen}」"));
+                                    break;
+                                case OcrKeywordResult.Unreadable:
+                                    Ui(() => Log($"[{region.Name}] 변화 {pct:0.0}% — OCR가 글자를 못 읽음(글씨가 작을 수 있음) · 필터 없이 알림"));
+                                    break;
+                                case OcrKeywordResult.EngineMissing:
+                                    Ui(() => Log($"[{region.Name}] OCR 언어팩 미설치 — 키워드 필터 없이 알림"));
+                                    break;
+                                // Matched / NoFilter → 정상 통과(별도 로그 없음)
                             }
-                            else if (!used)
-                                Ui(() => Log($"[{region.Name}] OCR 사용 불가(언어팩 필요) — 키워드 필터 없이 알림"));
                         }
 
                         if (pass)
