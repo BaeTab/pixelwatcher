@@ -23,6 +23,10 @@ public sealed partial class MainViewModel : ObservableObject
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
 
+    // 영역 선택 오버레이가 감시 화면을 가려 오탐되는 것을 막기 위한 일시정지/재기준 플래그
+    private volatile bool _monitorPaused;
+    private volatile bool _rebaseline;
+
     private CancellationTokenSource? _cmdCts;
     private Task? _cmdTask;
     private long _cmdOffset;
@@ -87,6 +91,8 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void AddRegion()
     {
+        // 선택 오버레이가 감시 영역을 어둡게 덮어 오탐되는 것을 막기 위해 감시를 잠시 멈춘다.
+        _monitorPaused = true;
         try
         {
             using var form = new RegionSelectorForm();
@@ -105,6 +111,18 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Log($"영역 추가 오류: {ex.Message}");
         }
+        finally
+        {
+            // 오버레이가 화면에서 완전히 사라진 뒤, 기준 프레임을 새로 잡으며 감시 재개
+            _ = ResumeMonitoringAsync();
+        }
+    }
+
+    private async Task ResumeMonitoringAsync()
+    {
+        await Task.Delay(400);   // 오버레이가 완전히 닫힐 여유
+        _rebaseline = true;      // 재개 직후 첫 프레임을 새 기준으로 삼아 오탐 방지
+        _monitorPaused = false;
     }
 
     [RelayCommand]
@@ -229,6 +247,21 @@ public sealed partial class MainViewModel : ObservableObject
         {
             while (!ct.IsCancellationRequested)
             {
+                // 영역 선택 오버레이가 떠 있는 동안은 캡처/비교를 멈춘다(오탐 방지).
+                if (_monitorPaused)
+                {
+                    await Task.Delay(200, ct);
+                    continue;
+                }
+
+                // 재개 직후: 모든 영역의 기준 프레임을 새로 잡는다.
+                if (_rebaseline)
+                {
+                    foreach (var rt in runtimes.Values) rt.Dispose();
+                    runtimes.Clear();
+                    _rebaseline = false;
+                }
+
                 var regions = SnapshotEnabledRegions();
 
                 // 제거/비활성된 영역의 런타임 정리
