@@ -11,10 +11,18 @@ namespace PixelWatch.Services;
 /// </summary>
 public sealed class ScreenCaptureService
 {
-    /// <summary>영역을 캡처해 32bpp ARGB 비트맵으로 반환한다. 실패 시 null.</summary>
+    /// <summary>
+    /// 영역을 캡처해 32bpp ARGB 비트맵으로 반환한다. 실패 시 null.
+    ///
+    /// 주의: CopyFromScreen은 데스크톱 밖 좌표를 받아도 <b>예외를 던지지 않고</b>
+    /// 검은 이미지를 반환한다. 모니터 전원을 끄면 그 모니터의 영역이 곧바로 화면
+    /// 밖이 되므로, 그대로 두면 "기준 대비 100% 변화"로 읽혀 알림이 폭주한다.
+    /// 그래서 캡처 전에 영역이 실제 화면 안에 있는지 먼저 확인한다.
+    /// </summary>
     public Bitmap? Capture(CaptureRegion region)
     {
         if (!region.IsValid) return null;
+        if (!DisplayTopologyService.IsFullyVisible(region)) return null;
 
         try
         {

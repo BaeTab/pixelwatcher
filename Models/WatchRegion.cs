@@ -32,6 +32,12 @@ public sealed partial class WatchRegion : ObservableObject
     [ObservableProperty] private BitmapSource? _preview;
     [ObservableProperty] private string _lastChangeText = "-";
 
+    /// <summary>
+    /// 모니터 전원 off·해제 등으로 이 영역이 현재 화면 밖에 있는 상태.
+    /// true인 동안에는 캡처/비교를 건너뛴다(검은 화면 오탐 방지). 저장하지 않는다.
+    /// </summary>
+    [ObservableProperty] private bool _isOffScreen;
+
     public string CoordText => $"X:{X}  Y:{Y}  W:{Width}  H:{Height}";
 
     public CaptureRegion ToRegion() => new(X, Y, Width, Height);

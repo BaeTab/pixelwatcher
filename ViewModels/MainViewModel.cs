@@ -18,6 +18,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly KeepAwakeService _keepAwakeService = new();
     private readonly UpdateService _updateService = new();
     private readonly OcrService _ocr = new();
+    private readonly LogFileService _logFile = new();
     private readonly AppSettings _settings;
 
     private CancellationTokenSource? _cts;
@@ -26,6 +27,18 @@ public sealed partial class MainViewModel : ObservableObject
     // 영역 선택 오버레이가 감시 화면을 가려 오탐되는 것을 막기 위한 일시정지/재기준 플래그
     private volatile bool _monitorPaused;
     private volatile bool _rebaseline;
+
+    // 모니터 구성 변경(전원 off/on, 해상도 변경) 처리용.
+    // _monitorPaused와 별도로 둔다 — 영역 선택 중에 디스플레이가 바뀌어도 한쪽이
+    // 다른 쪽의 일시정지를 먼저 해제해 버리지 않도록.
+    private volatile bool _displayPaused;
+    private volatile bool _displayDirty;
+    private int _displayReconcileGate;
+    private DisplayTopologyService.Snapshot _baseTopology = DisplayTopologyService.Snapshot.Empty;
+    // 감시를 시작한 시점의 배치. _baseTopology는 판정할 때마다 갱신되므로,
+    // "원래대로 돌아왔는지"는 이 값과 비교해야 정확하다.
+    private DisplayTopologyService.Snapshot _topologyAtStart = DisplayTopologyService.Snapshot.Empty;
+    private bool _displayHooked;
 
     private CancellationTokenSource? _cmdCts;
     private Task? _cmdTask;
@@ -64,6 +77,7 @@ public sealed partial class MainViewModel : ObservableObject
     public void OnLoaded()
     {
         _ready = true;
+        HookDisplayChanges();
         if (CommandReceiving) StartCommandLoop();
         _ = AutoCheckUpdateAsync();
     }
@@ -202,10 +216,20 @@ public sealed partial class MainViewModel : ObservableObject
             Log("절전/화면 꺼짐 방지 활성화.");
         }
 
+        // 지금의 모니터 배치를 기준으로 기록해 둔다. 나중에 구성이 바뀌었다가
+        // 돌아왔을 때 "같은 배치인지"를 이 값과 비교해 판정한다.
+        _baseTopology = DisplayTopologyService.Capture();
+        _topologyAtStart = _baseTopology;
+        _displayPaused = false;
+        int offNow = RefreshRegionVisibility(_baseTopology.Monitors);
+
         _cts = new CancellationTokenSource();
         IsMonitoring = true;
         int active = Regions.Count(r => r.Enabled);
         Log($"감시 시작 — 활성 영역 {active}개 (영역별 옵션 적용).");
+        Log($"모니터 배치 기록: {_baseTopology.Describe()}");
+        if (offNow > 0)
+            Log($"경고: 화면 밖 영역 {offNow}개는 건너뜁니다. 모니터가 모두 켜져 있는지 확인하세요.");
 
         // 키워드를 쓰는 영역이 있으면 OCR 언어를 알려 준다(한국어팩 미설치 조기 발견용).
         if (Regions.Any(r => r.Enabled && r.KeywordList().Length > 0))
@@ -253,8 +277,9 @@ public sealed partial class MainViewModel : ObservableObject
         {
             while (!ct.IsCancellationRequested)
             {
-                // 영역 선택 오버레이가 떠 있는 동안은 캡처/비교를 멈춘다(오탐 방지).
-                if (_monitorPaused)
+                // 영역 선택 오버레이가 떠 있거나(오탐 방지), 모니터 구성이 바뀌는
+                // 중이면(검은 화면 오탐 방지) 캡처/비교를 멈춘다.
+                if (_monitorPaused || _displayPaused)
                 {
                     await Task.Delay(200, ct);
                     continue;
@@ -319,7 +344,18 @@ public sealed partial class MainViewModel : ObservableObject
         int confirm = Math.Max(1, region.ConfirmFrames);
         double settleRatio = triggerRatio * 0.5;
 
-        Bitmap? current = _capture.Capture(region.ToRegion());
+        var target = region.ToRegion();
+
+        // 모니터가 꺼져 영역이 화면 밖이면 캡처는 예외 없이 검은 이미지를 준다.
+        // 그대로 비교하면 100% 변화로 읽히므로 아예 건너뛴다.
+        if (!DisplayTopologyService.IsFullyVisible(target))
+        {
+            MarkOffScreen(region, true);
+            return;
+        }
+        MarkOffScreen(region, false);
+
+        Bitmap? current = _capture.Capture(target);
         if (current is null) return;
 
         try
@@ -444,6 +480,209 @@ public sealed partial class MainViewModel : ObservableObject
         string oneLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
         while (oneLine.Contains("  ")) oneLine = oneLine.Replace("  ", " ");
         return oneLine.Length <= 60 ? oneLine : oneLine[..60] + "…";
+    }
+
+    // ---------------- 모니터 구성 변경 대응 ----------------
+    private const string OffScreenText = "화면 밖";
+
+    /// <summary>
+    /// 모니터 전원 off/on, 해상도·배치 변경 감지를 등록한다.
+    /// SystemEvents는 정적 이벤트라 구독이 강한 참조로 남으므로 종료 시 반드시 해제한다.
+    /// </summary>
+    private void HookDisplayChanges()
+    {
+        if (_displayHooked) return;
+        try
+        {
+            // 감시 시작 전에 구성이 바뀌어도 비교 기준이 있도록 지금 배치를 먼저 기록한다.
+            _baseTopology = DisplayTopologyService.Capture();
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            _displayHooked = true;
+        }
+        catch (Exception ex)
+        {
+            Log($"디스플레이 변경 감지 등록 실패: {ex.Message}");
+        }
+    }
+
+    private void UnhookDisplayChanges()
+    {
+        if (!_displayHooked) return;
+        try { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; }
+        catch { /* 종료 중 실패는 무시 */ }
+        _displayHooked = false;
+    }
+
+    /// <summary>
+    /// 디스플레이 변경 이벤트. 전용 스레드에서 호출되므로 여기서는 캡처를 즉시
+    /// 멈추기만 하고, 실제 판정은 배치가 안정된 뒤 백그라운드에서 한다.
+    /// </summary>
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _displayPaused = true;
+        _displayDirty = true;
+
+        // 이미 처리 중이면 그 루프가 _displayDirty를 보고 최신 상태로 다시 판정한다.
+        if (Interlocked.Exchange(ref _displayReconcileGate, 1) == 1) return;
+        _ = ReconcileDisplayChangeAsync();
+    }
+
+    private async Task ReconcileDisplayChangeAsync()
+    {
+        try
+        {
+            Ui(() => Log("디스플레이 구성 변경 감지 — 캡처를 멈추고 배치가 안정될 때까지 기다립니다."));
+
+            // 모니터 전원을 껐다 켜면 이벤트가 여러 번 연달아 온다.
+            // 판정 도중 새 이벤트가 오면(_displayDirty) 한 번 더 돌린다.
+            for (int pass = 0; pass < 5 && _displayDirty; pass++)
+            {
+                _displayDirty = false;
+                await ReconcileOnceAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Ui(() => Log($"디스플레이 변경 처리 오류: {ex.Message}"));
+        }
+        finally
+        {
+            // 어떤 경우에도 감시가 영구히 멈춘 채로 남지 않게 한다.
+            _rebaseline = true;
+            _displayPaused = false;
+            Interlocked.Exchange(ref _displayReconcileGate, 0);
+
+            // 게이트를 놓기 직전에 들어온 이벤트는 위 루프가 놓친다. 다시 처리한다.
+            // (핸들러는 Task를 새로 띄우므로 재귀로 쌓이지 않는다.)
+            if (_displayDirty) OnDisplaySettingsChanged(null, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>배치가 안정될 때까지 기다린 뒤, 감시를 그대로 이어갈 수 있는지 판정한다.</summary>
+    private async Task ReconcileOnceAsync()
+    {
+        var before = _baseTopology;
+        bool everDiffered = false;
+        string lastSig = "";
+        int stable = 0;
+        var settled = DisplayTopologyService.Snapshot.Empty;
+
+        // 모니터를 오래 꺼 둘 수도 있으니 무한정 기다리지 않는다. 시한이 지나면 현재
+        // 상태로 판정하고, 나중에 모니터가 돌아오면 새 이벤트가 다시 들어와 재판정한다.
+        var deadline = DateTime.Now.AddMinutes(2);
+        while (DateTime.Now < deadline)
+        {
+            await Task.Delay(1000);
+            var now = DisplayTopologyService.Capture();
+            settled = now;
+
+            if (before.MonitorCount > 0 && now.Signature != before.Signature) everDiffered = true;
+
+            if (now.MonitorCount > 0 && now.Signature == lastSig)
+            {
+                if (++stable >= 3) break;   // 3초 연속 동일 → 안정된 것으로 본다
+            }
+            else
+            {
+                stable = now.MonitorCount > 0 ? 1 : 0;
+                lastSig = now.Signature;
+            }
+        }
+
+        if (settled.MonitorCount > 0) _baseTopology = settled;
+
+        // 꺼져 있던 동안의 화면과 비교하지 않도록, 복귀 후 첫 프레임을 새 기준으로 삼는다.
+        _rebaseline = true;
+
+        int offCount = RefreshRegionVisibility(settled.Monitors);
+        string layout = settled.Describe();
+        bool sameAsBefore = before.MonitorCount > 0 && settled.Signature == before.Signature;
+
+        // "복구"는 직전 상태가 아니라 감시를 시작한 시점의 배치와 비교해야 한다.
+        bool restoredToStart = _topologyAtStart.MonitorCount > 0
+                               && settled.Signature == _topologyAtStart.Signature;
+
+        if (offCount == 0)
+        {
+            string head = restoredToStart
+                ? "모니터 구성이 감시 시작 시점 배치로 복구되었습니다"
+                : "모니터 구성이 변경되었습니다";
+            Ui(() => Log($"{head} — 기준 프레임을 새로 잡고 감시를 계속합니다. ({layout})"));
+
+            if (everDiffered || !sameAsBefore)
+                await NotifyDisplayAsync(
+                    $"🖥 {head}.\n감시 영역이 모두 화면 안에 있어 그대로 이어서 감시합니다.\n배치: {layout}");
+        }
+        else
+        {
+            List<string> offNames = new();
+            Ui(() => offNames = Regions.Where(r => r.Enabled && r.IsOffScreen).Select(r => r.Name).ToList());
+            string names = string.Join(", ", offNames);
+
+            Ui(() => Log($"화면 밖 영역 {offCount}개({names}) — 건너뛰고 나머지만 감시합니다. ({layout})"));
+            await NotifyDisplayAsync(
+                $"⚠️ 모니터 구성이 바뀌어 다음 영역이 화면 밖으로 벗어났습니다: {names}\n" +
+                $"해당 영역은 건너뛰고 나머지는 계속 감시합니다. 모니터를 다시 켜면 자동으로 재개됩니다.\n배치: {layout}");
+        }
+    }
+
+    /// <summary>모든 영역의 화면 밖 여부를 다시 계산한다. 반환값은 화면 밖 영역 수.</summary>
+    private int RefreshRegionVisibility(IReadOnlyList<Rectangle> monitors)
+    {
+        int off = 0;
+        Ui(() =>
+        {
+            foreach (var r in Regions)
+            {
+                if (!r.Enabled) { r.IsOffScreen = false; continue; }
+
+                bool visible = DisplayTopologyService.IsFullyVisible(r.ToRegion(), monitors);
+                r.IsOffScreen = !visible;
+
+                if (!visible)
+                {
+                    off++;
+                    r.LastChangeText = OffScreenText;
+                }
+                else if (r.LastChangeText == OffScreenText)
+                {
+                    r.LastChangeText = "-";
+                }
+            }
+        });
+        return off;
+    }
+
+    /// <summary>단일 영역의 화면 밖 상태를 갱신한다(값이 바뀔 때만 UI를 건드린다).</summary>
+    private void MarkOffScreen(WatchRegion region, bool off)
+    {
+        if (region.IsOffScreen == off) return;
+        var r = region;
+        Ui(() =>
+        {
+            r.IsOffScreen = off;
+            r.LastChangeText = off ? OffScreenText : "-";
+        });
+    }
+
+    /// <summary>디스플레이 관련 상태 변화를 텔레그램으로 알린다(감시 중일 때만).</summary>
+    private async Task NotifyDisplayAsync(string message)
+    {
+        if (!IsMonitoring) return;
+
+        string token = BotToken.Trim();
+        string chat = ChatId.Trim();
+        if (token.Length == 0 || chat.Length == 0) return;
+
+        try
+        {
+            var (ok, msg) = await _telegram.SendMessageAsync(token, chat, message);
+            if (!ok) Ui(() => Log($"디스플레이 알림 전송 실패: {msg}"));
+        }
+        catch (Exception ex)
+        {
+            Ui(() => Log($"디스플레이 알림 전송 실패: {ex.Message}"));
+        }
     }
 
     // ---------------- 텔레그램 명령 수신 루프 ----------------
@@ -655,6 +894,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task ShutdownAsync()
     {
+        UnhookDisplayChanges();
         if (IsMonitoring) await StopAsync();
         await StopCommandLoopAsync();
         _keepAwakeService.Reset();
@@ -666,6 +906,10 @@ public sealed partial class MainViewModel : ObservableObject
         var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
         Logs.Insert(0, line);
         while (Logs.Count > 500) Logs.RemoveAt(Logs.Count - 1);
+
+        // 화면 로그는 500줄까지만 남고 재시작하면 사라진다. 자리를 비운 사이의
+        // 문제를 나중에 추적할 수 있도록 파일에도 남긴다.
+        _logFile.Write(message);
     }
 
     private static void Ui(Action action)
